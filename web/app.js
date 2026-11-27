@@ -235,9 +235,9 @@
     input.addEventListener("input", () => { go.disabled = input.value.trim() !== "DELETE"; });
     const close = modal(h("div", { class: "modal" },
       h("h2", {}, `Delete ${count.toLocaleString()} files from your iPhone`),
-      h("p", { class: "note warn" }, `This frees ${fmtBytes(size)} and cannot be undone. Deleted files skip Recently Deleted, and nothing is copied to your laptop.`),
+      h("p", { class: "note warn" }, `This removes ${fmtBytes(size)} from the iPhone and cannot be undone. Deleted files skip Recently Deleted, and nothing is copied to your laptop.`),
       h("p", {}, "If you have not saved these files somewhere else, choose Move to laptop instead."),
-      h("p", { class: "sub" }, "The Photos app may show blank tiles for deleted photos until it refreshes. With iCloud Photos on, they can come back from iCloud."),
+      h("p", { class: "sub" }, "The iPhone can take a minute or more to show the freed space. Photos may show blank tiles for deleted items until it refreshes. With iCloud Photos on, they can come back from iCloud."),
       h("label", {}, "Type DELETE to confirm"), input,
       h("div", { class: "foot" }, h("button", { class: "btn", onclick: () => close() }, "Keep files"), go)));
     setTimeout(() => input.focus(), 0);
@@ -281,6 +281,24 @@
     if (c.deleted) bits.push(`${c.deleted} deleted from the iPhone`);
     if (c.failed) bits.push(`${c.failed} failed and were left on the iPhone`);
     msg.textContent = (last.message ? last.message + " " : "") + (bits.length ? bits.join(", ") + "." : "");
+    if (endpoint === "/api/selftest" && last.result) {
+      const r = last.result;
+      if (last.state === "done") {
+        head.textContent = r.spaceReturned ? "Deleting works" : "Deleted, but the space has not shown up yet";
+        msg.textContent = r.spaceReturned
+          ? `The iPhone created a ${fmtBytes(r.size)} test file, deleted it, and reported the space as free again after ${Math.round(r.secondsToUpdate)} seconds. Deleting from here frees storage.`
+          : `The test file was deleted and is gone from the iPhone, but the free-space number had not moved after 45 seconds. iOS can take a few minutes to refresh it. Check Settings > General > iPhone Storage later.`;
+        meterBox.className = "meter " + (r.spaceReturned ? "done" : "bad");
+      }
+    }
+    const freed = last.freedBytes || 0;
+    if (freed > 0 && last.freeBefore != null && last.freeAfter != null) {
+      const gained = last.freeAfter - last.freeBefore;
+      const line = h("p", { class: "note" + (gained < freed * 0.5 ? " warn" : "") },
+        `Removed ${fmtBytes(freed)} from the iPhone. Free space: ${fmtBytes(last.freeBefore)} before, ${fmtBytes(last.freeAfter)} now.`,
+        gained < freed * 0.5 ? " The iPhone has not reported the space yet. iOS often takes a minute or more to update, and Photos may hold on to space until it refreshes. The files are gone from the phone." : "");
+      msg.after(line);
+    }
     const bad = last.items.filter((i) => i.status === "failed" || i.error);
     if (bad.length) { res.hidden = false; res.replaceChildren(...bad.slice(0, 100).map((i) => h("div", {}, h("span", { class: "s-" + i.status }, i.status), h("span", { title: i.path }, i.error ? `${base(i.path)}: ${i.error}` : base(i.path))))); }
     foot.replaceChildren(
@@ -289,6 +307,14 @@
     await loadLibrary().catch(() => {});
     api("/api/config").then((cfg) => { S.laptopFree = cfg.laptopFree; }).catch(() => {});
     renderMain();
+    refreshDeviceSoon();
+  }
+
+  // iOS reports freed space late, so keep asking for a minute after a delete.
+  function refreshDeviceSoon() {
+    [3000, 10000, 25000, 60000].forEach((ms) => setTimeout(async () => {
+      try { const st = await api("/api/status"); if (st.state === "connected" && st.device) { S.device = st.device; const hdr = document.getElementById("hdr"); if (hdr) hdr.replaceChildren(header()); } } catch (e) { /* ignore */ }
+    }, ms));
   }
 
   function preview(item) {
@@ -435,7 +461,8 @@
       h("input", { type: "search", placeholder: "Search by file name or folder", value: S.q, "aria-label": "Search", oninput: (e) => { S.q = e.target.value; S.shown = 150; clearTimeout(S._qt); S._qt = setTimeout(() => { renderMain(); const el = document.querySelector('input[type="search"]'); el && (el.focus(), el.setSelectionRange(el.value.length, el.value.length)); }, 220); } }),
       h("select", { "aria-label": "Sort by", onchange: (e) => { S.sort = e.target.value; renderMain(); } }, ...[["size", "Largest first"], ["date", "Newest first"], ["name", "Name"]].map(([v, l]) => h("option", { value: v, selected: S.sort === v }, l))),
       h("button", { class: "btn", onclick: () => { items.filter((i) => !i.locked).slice(0, 25).forEach((i) => S.sel.add(i.path)); renderMain(); } }, "Pick the 25 biggest"),
-      sel.count ? h("button", { class: "btn", onclick: () => { S.sel = new Set(); renderMain(); } }, "Clear selection") : null);
+      sel.count ? h("button", { class: "btn", onclick: () => { S.sel = new Set(); renderMain(); } }, "Clear selection") : null,
+      h("button", { class: "btn", title: "Writes a 64 MB temporary file to the iPhone, deletes it, and checks that the free space comes back", onclick: () => runJob("/api/selftest", { size: 64 * 1024 * 1024 }, "Testing delete") }, "Test deleting"));
 
     root.replaceChildren(crumbs, tm, legend, bar, list);
     root.append(actionBar(sel));

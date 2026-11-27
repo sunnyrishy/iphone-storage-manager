@@ -204,11 +204,27 @@ class RealBackend:
                 elif is_deletable(p):
                     await visit(p)
                 else:
+                    # Read-only system folder: list its children with sizes so you can see where the space is.
+                    mtime = int(s["st_mtime"].timestamp())
                     try:
-                        size = (await afc.get_size_of_path_contents(p)).get("st_size", 0)
+                        kids = await afc.listdir(p)
                     except BaseException:  # noqa: BLE001
-                        size = 0
-                    out.append([p, int(size), int(s["st_mtime"].timestamp()), "p"])
+                        kids = []
+                    added = 0
+                    for k in sorted(kids):
+                        kp = p + "/" + k
+                        try:
+                            ks = await afc.stat(kp)
+                            if ks.get("st_ifmt") == "S_IFDIR":
+                                size = (await afc.get_size_of_path_contents(kp)).get("st_size", 0)
+                            else:
+                                size = ks["st_size"]
+                        except BaseException:  # noqa: BLE001
+                            continue
+                        out.append([kp, int(size), mtime, "p"])
+                        added += 1
+                    if not added:
+                        out.append([p, 0, mtime, "p"])
                     on_progress(len(out), p)
 
         self._call(go)
@@ -265,6 +281,29 @@ class RealBackend:
 
     def delete(self, path: str) -> None:
         self._call(lambda afc: afc.rm_single(path))
+
+    def exists(self, path: str) -> bool:
+        try:
+            self.stat(path)
+            return True
+        except BaseException as e:  # noqa: BLE001
+            if type(e).__name__ == "AfcFileNotFoundError":
+                return False
+            raise
+
+    def write_new(self, path: str, chunks: Iterator[bytes]) -> None:
+        """Create a file on the phone from an iterator of byte chunks (used by the delete self-test)."""
+        folder = posixpath.dirname(path)
+        try:
+            self._call(lambda afc: afc.makedirs(folder))
+        except BaseException:  # noqa: BLE001
+            pass
+        handle = self._call(lambda afc: afc.fopen(path, "w"))
+        try:
+            for data in chunks:
+                self._call(lambda afc: afc.fwrite(handle, data))
+        finally:
+            self._call(lambda afc: afc.fclose(handle))
 
 
 # ---------------------------------------------------------------------------
@@ -354,8 +393,12 @@ class MockBackend:
                         if len(out) % 20 == 0:
                             on_progress(len(out), p)
             else:
-                size = sum(f.stat().st_size for f in top.rglob("*") if f.is_file())
-                out.append([p, size, int(top.stat().st_mtime), "p"])
+                kids = sorted(top.iterdir())
+                for k in kids:
+                    size = sum(f.stat().st_size for f in k.rglob("*") if f.is_file()) if k.is_dir() else k.stat().st_size
+                    out.append(["/" + k.relative_to(self.root).as_posix(), size, int(k.stat().st_mtime), "p"])
+                if not kids:
+                    out.append([p, 0, int(top.stat().st_mtime), "p"])
             if cancelled():
                 break
         on_progress(len(out), "/")
@@ -394,3 +437,13 @@ class MockBackend:
 
     def delete(self, path: str) -> None:
         self._p(path).unlink()
+
+    def exists(self, path: str) -> bool:
+        return self._p(path).exists()
+
+    def write_new(self, path: str, chunks: Iterator[bytes]) -> None:
+        f = self._p(path)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with open(f, "wb") as out:
+            for c in chunks:
+                out.write(c)

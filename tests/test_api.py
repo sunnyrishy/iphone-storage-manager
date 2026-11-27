@@ -100,6 +100,16 @@ try:
     d = [f[0] for f in files if f[0].startswith("/Recordings/")][:2]
     j = wait_job(call("/api/delete", {"paths": d, "confirm": "DELETE"})[1]["id"])
     check("delete removes files", j["counts"]["deleted"] == 2 and not any((phone / p.lstrip("/")).exists() for p in d))
+    check("delete reports freed bytes", j["freedBytes"] > 0 and j["freedBytes"] == sum(i["size"] for i in j["items"]))
+    check("delete reports free space gained", j["freeAfter"] - j["freeBefore"] == j["freedBytes"])
+    s, lib = call("/api/library")
+    check("library free space refreshed after delete", lib["library"]["device"]["free"] == j["freeAfter"])
+
+    # self test: write a temp file, delete it, free space comes back, nothing left behind
+    j = wait_job(call("/api/selftest", {"size": 4 * 1024 * 1024})[1]["id"])
+    r = j["result"]
+    check("selftest passes", j["state"] == "done" and r["spaceReturned"] and r["writeShowedUp"])
+    check("selftest leaves nothing behind", not list((phone / "Downloads").glob("Offload-test-*")))
 
     # media streaming with Range support (video/audio preview)
     vid = [f[0] for f in files if f[0].endswith(".MOV")][-1]

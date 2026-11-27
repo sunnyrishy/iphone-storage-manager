@@ -90,6 +90,10 @@ class Job:
         self.finished = None
         self.cancel = threading.Event()
         self.meta = meta
+        self.free_before = None
+        self.free_after = None
+        self.freed_bytes = 0
+        self.result = None
 
     def public(self) -> dict:
         return {
@@ -108,6 +112,10 @@ class Job:
             },
             "elapsed": (self.finished or time.time()) - self.started,
             "dest": self.meta.get("dest"),
+            "freeBefore": self.free_before,
+            "freeAfter": self.free_after,
+            "freedBytes": self.freed_bytes,
+            "result": self.result,
         }
 
 
@@ -124,7 +132,7 @@ class App:
         self.thumb_dir.mkdir(parents=True, exist_ok=True)
 
     def busy(self) -> bool:
-        return any(j.state == "running" and j.kind in ("transfer", "delete") for j in self.jobs.values())
+        return any(j.state == "running" and j.kind in ("transfer", "delete", "selftest") for j in self.jobs.values())
 
 
 # ---------------------------------------------------------------------------
@@ -144,6 +152,26 @@ def sha1_file(p: Path) -> bytes:
         for b in iter(lambda: f.read(1 << 20), b""):
             h.update(b)
     return h.digest()
+
+
+def free_now(app: App):
+    try:
+        return int(app.backend.info()["free"])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def delete_verified(app: App, path: str) -> None:
+    """Delete a file and confirm it is really gone from the phone."""
+    app.backend.delete(path)
+    if app.backend.exists(path):
+        raise IOError("The iPhone did not remove this file. It is still there.")
+
+
+def finish_free_space(app: App, job: Job) -> None:
+    job.free_after = free_now(app)
+    if app.library and job.free_after is not None:
+        app.library["device"]["free"] = job.free_after
 
 
 def run_scan(app: App, job: Job) -> None:
@@ -182,6 +210,7 @@ def verify_copy(app: App, device_path: str, local: Path, size: int) -> str | Non
 
 
 def run_transfer(app: App, job: Job, paths: list[str], dest: Path, delete_after: bool) -> None:
+    job.free_before = free_now(app)
     try:
         stats = {}
         for p in paths:
@@ -236,8 +265,9 @@ def run_transfer(app: App, job: Job, paths: list[str], dest: Path, delete_after:
                         raise IOError("Copy did not match the original, so nothing was deleted.")
                 if delete_after:
                     if is_deletable(p):
-                        app.backend.delete(p)
+                        delete_verified(app, p)
                         item["status"] = "moved"
+                        job.freed_bytes += size
                     else:
                         item["status"] = "copied"
                         item["error"] = "Copied. This location is read-only, so it stays on the iPhone."
@@ -263,6 +293,7 @@ def run_transfer(app: App, job: Job, paths: list[str], dest: Path, delete_after:
         job.state, job.message = "error", e.message
     except Exception as e:  # noqa: BLE001
         job.state, job.message = "error", f"{type(e).__name__}: {e}"
+    finish_free_space(app, job)
     job.finished = time.time()
     if app.library:
         gone = {i["path"] for i in job.items if i["status"] in ("moved", "deleted")}
@@ -271,6 +302,7 @@ def run_transfer(app: App, job: Job, paths: list[str], dest: Path, delete_after:
 
 
 def run_delete(app: App, job: Job, paths: list[str]) -> None:
+    job.free_before = free_now(app)
     try:
         job.files_total = len(paths)
         for p in paths:
@@ -285,9 +317,10 @@ def run_delete(app: App, job: Job, paths: list[str]) -> None:
                 st = app.backend.stat(p)
                 if st["dir"]:
                     raise PermissionError("Folders are not deleted, only files.")
-                app.backend.delete(p)
+                delete_verified(app, p)
                 item["status"], item["size"] = "deleted", st["size"]
                 job.bytes_done += st["size"]
+                job.freed_bytes += st["size"]
             except DeviceError:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -300,10 +333,67 @@ def run_delete(app: App, job: Job, paths: list[str]) -> None:
         job.state, job.message = "error", e.message
     except Exception as e:  # noqa: BLE001
         job.state, job.message = "error", f"{type(e).__name__}: {e}"
+    finish_free_space(app, job)
     job.finished = time.time()
     if app.library:
         gone = {i["path"] for i in job.items if i["status"] == "deleted"}
         app.library["files"] = [f for f in app.library["files"] if f[0] not in gone]
+
+
+def run_selftest(app: App, job: Job) -> None:
+    """Prove that deleting frees space: write a temporary file, delete it, and watch the free-space reading."""
+    size = int(job.meta.get("size", 64 * 1024 * 1024))
+    path = f"/Downloads/Offload-test-{job.id}.bin"
+    res = {"size": size, "steps": []}
+    job.result = res
+    job.files_total = 3
+
+    def step(msg):
+        res["steps"].append(msg)
+        job.current = msg
+
+    def wait_for(pred, seconds):
+        t0 = time.time()
+        while time.time() - t0 < seconds:
+            v = free_now(app)
+            if v is not None and pred(v):
+                return v, time.time() - t0
+            time.sleep(1.5)
+        return free_now(app), seconds
+
+    try:
+        res["freeStart"] = free_now(app)
+        if res["freeStart"] is not None and res["freeStart"] < size + 32 * 1024 * 1024:
+            raise DeviceError("space", "The iPhone has too little free space to run this test. Delete something small by hand first, or try again later.")
+        step("Creating a temporary test file on the iPhone")
+        rnd = os.urandom(1024 * 1024)
+        app.backend.write_new(path, (rnd for _ in range(size // len(rnd))))
+        if not app.backend.exists(path):
+            raise IOError("The test file did not appear on the iPhone.")
+        job.files_done = 1
+        res["freeAfterWrite"], _ = wait_for(lambda v: res["freeStart"] is None or v <= res["freeStart"] - size * 0.5, 12)
+        step("Deleting the test file")
+        delete_verified(app, path)
+        job.files_done = 2
+        step("Waiting for the iPhone to report the space as free")
+        res["freeAfterDelete"], res["secondsToUpdate"] = wait_for(lambda v: res["freeAfterWrite"] is None or v >= res["freeAfterWrite"] + size * 0.8, 45)
+        fw, fd, fs = res.get("freeAfterWrite"), res.get("freeAfterDelete"), res.get("freeStart")
+        res["deleteRemovedFile"] = True
+        res["writeShowedUp"] = fw is not None and fs is not None and fw <= fs - size * 0.5
+        res["spaceReturned"] = fd is not None and fw is not None and fd >= fw + size * 0.8
+        job.files_done = 3
+        job.state = "done"
+    except DeviceError as e:
+        job.state, job.message = "error", e.message
+    except Exception as e:  # noqa: BLE001
+        try:
+            if app.backend.exists(path):
+                app.backend.delete(path)
+        except Exception:  # noqa: BLE001
+            pass
+        job.state, job.message = "error", f"{type(e).__name__}: {e}"
+    finish_free_space(app, job)
+    job.finished = time.time()
 
 
 # ---------------------------------------------------------------------------
@@ -470,6 +560,14 @@ def make_handler(app: App):
                 job = Job("delete")
                 app.jobs[job.id] = job
                 threading.Thread(target=run_delete, args=(app, job, paths), daemon=True).start()
+                return self._json(200, job.public())
+
+            if path == "/api/selftest" and method == "POST":
+                if app.busy():
+                    return self._json(409, {"error": "Another transfer is running."})
+                job = Job("selftest", size=int(self._body().get("size") or 64 * 1024 * 1024))
+                app.jobs[job.id] = job
+                threading.Thread(target=run_selftest, args=(app, job), daemon=True).start()
                 return self._json(200, job.public())
 
             m = re.fullmatch(r"/api/jobs/([0-9a-f]+)(/cancel)?", path)
