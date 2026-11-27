@@ -163,19 +163,30 @@
   const selectedPaths = () => (S.files || []).filter((f) => f[3] === "f" && isSelected(f[0])).map((f) => f[0]);
 
   async function startScan() {
+    if (S.scanning) return;
     S.scanning = { files: 0, where: "" };
+    S.scanError = "";
     render();
     try {
-      let job = await api("/api/scan", {});
-      while (job.state === "running") {
-        S.scanning = { files: job.filesDone, where: job.current };
-        const el = document.getElementById("scanline"); if (el) el.textContent = `${job.filesDone.toLocaleString()} files found${job.current ? " in " + job.current : ""}`;
-        await sleep(500);
-        job = await api("/api/jobs/" + job.id);
+      let job;
+      try { job = await api("/api/scan", {}); }
+      catch (e) {
+        if (!/already running/i.test(e.message)) throw e;
+        job = null; // another page started the scan: wait for its result
       }
-      if (job.state !== "done") throw new Error(job.message || "Scan failed");
-      await loadLibrary();
-    } catch (e) { if (e.message !== "auth") toast("Scan failed: " + e.message); }
+      if (job) {
+        while (job.state === "running") {
+          S.scanning = { files: job.filesDone, where: job.current };
+          const el = document.getElementById("scanline"); if (el) el.textContent = `${job.filesDone.toLocaleString()} files found${job.current ? " in " + job.current : ""}`;
+          await sleep(500);
+          job = await api("/api/jobs/" + job.id);
+        }
+        if (job.state !== "done") throw new Error(job.message || "Scan failed");
+        await loadLibrary();
+      } else {
+        for (let i = 0; i < 1200 && !S.tree; i++) { await sleep(1500); await loadLibrary(); }
+      }
+    } catch (e) { if (e.message !== "auth") S.scanError = e.message; }
     S.scanning = null;
     render();
   }
@@ -318,10 +329,18 @@
       h("p", { class: "sub" }, "Checking again every few seconds."));
   }
   function scanScreen() {
+    const sc = S.scanning || { files: 0 };
     return h("div", { class: "center" }, h("div", { class: "brand" }, h("b", {}, "Offload")),
       h("h1", {}, h("span", { class: "pulse" }), "Reading your iPhone"),
-      h("p", { id: "scanline" }, `${S.scanning.files.toLocaleString()} files found`),
+      h("p", { id: "scanline" }, `${sc.files.toLocaleString()} files found`),
       h("p", { class: "sub" }, "Big libraries take a minute or two. Keep the cable plugged in and the screen unlocked."));
+  }
+
+  function scanErrorScreen() {
+    return h("div", { class: "center" }, h("div", { class: "brand" }, h("b", {}, "Offload")),
+      h("h1", {}, "Could not read your iPhone"), h("p", {}, S.scanError),
+      h("p", { class: "sub" }, "Keep the cable plugged in and the phone unlocked, then try again."),
+      h("div", { class: "foot", style: { justifyContent: "flex-start" } }, h("button", { class: "btn primary", onclick: () => { S.scanError = ""; startScan(); } }, "Scan again")));
   }
 
   function header() {
@@ -464,7 +483,7 @@
     if (S.needToken) return $app.append(tokenScreen());
     if (S.scanning) return $app.append(scanScreen());
     if (!S.status || S.status.state !== "connected") return $app.append(phoneScreen());
-    if (!S.tree) return $app.append(scanScreen());
+    if (!S.tree) return $app.append(S.scanError ? scanErrorScreen() : scanScreen());
     $app.append(h("div", { class: "wrap" }, h("div", { id: "hdr" }, header()), h("main", { id: "main" })));
     renderMain();
   }
@@ -480,7 +499,7 @@
       S.status = st;
       if (st.state === "connected") {
         S.device = st.device;
-        if (!S.tree && !S.scanning) { await loadLibrary().catch(() => {}); if (!S.tree) { startScan(); return; } }
+        if (!S.tree && !S.scanning && !S.scanError) { await loadLibrary().catch(() => {}); if (!S.tree) { startScan(); return; } }
         if (!wasOk || force) render();
       } else if (wasOk) { S.tree = null; S.files = null; render(); }
       else render();

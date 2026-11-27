@@ -339,11 +339,16 @@ def make_handler(app: App):
             tok = self.headers.get("X-Token") or (qs.get("token") or [""])[0]
             return bool(tok) and hmac.compare_digest(tok, app.token)
 
-        def _body(self) -> dict:
+        def _read_raw(self) -> None:
+            """Always consume the request body so a kept-alive connection stays in sync."""
             n = int(self.headers.get("Content-Length") or 0)
             if n > 5_000_000:
+                self.close_connection = True
                 raise ValueError("body too large")
-            return json.loads(self.rfile.read(n) or b"{}")
+            self._raw = self.rfile.read(n) if n else b""
+
+        def _body(self) -> dict:
+            return json.loads(self._raw or b"{}")
 
         # -- verbs --
         def do_OPTIONS(self):
@@ -367,7 +372,9 @@ def make_handler(app: App):
             u = urlparse(self.path)
             qs = parse_qs(u.query)
             path = u.path
+            self._raw = b""
             try:
+                self._read_raw()
                 if path == "/api/ping":
                     return self._json(200, {"app": "iphone-storage-manager", "version": VERSION, "mock": app.backend.name == "mock"})
                 if path.startswith("/api/"):

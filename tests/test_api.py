@@ -10,6 +10,14 @@ env = dict(os.environ, HOME=home, USERPROFILE=home, NO_PROXY="*", no_proxy="*")
 proc = subprocess.Popen([sys.executable, str(ROOT / "helper/server.py"), "--mock", "--no-browser", "--port", str(PORT)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
+import http.client
+def keepalive_regression():
+    """POST with a body to an endpoint that ignores it, then reuse the same connection."""
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+    c.request("POST", "/api/scan", body="{}", headers={"X-Token": TOKEN, "Content-Type": "application/json"}); r1 = c.getresponse(); r1.read()
+    c.request("GET", "/api/status", headers={"X-Token": TOKEN}); r2 = c.getresponse(); r2.read()
+    return r1.status in (200, 409) and r2.status == 200
+
 def call(path, body=None, token=True, raw=False):
     req = urllib.request.Request(B + path, data=json.dumps(body).encode() if body is not None else None, method="POST" if body is not None else "GET")
     if token: req.add_header("X-Token", TOKEN)
@@ -37,6 +45,7 @@ try:
         except Exception: time.sleep(0.5)
     TOKEN = (Path(home) / ".iphone-storage-manager/token").read_text().strip()
 
+    check("kept-alive connection survives a POST body", keepalive_regression())
     check("ping works without token", call("/api/ping", token=False)[0] == 200)
     check("status rejects missing token", call("/api/status", token=False)[0] == 401)
     st = call("/api/status")[1]
