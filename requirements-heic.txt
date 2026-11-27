@@ -1,0 +1,2 @@
+# Optional: lets the app show thumbnails for HEIC photos (the default iPhone photo format).
+pillow-heif>=0.16
