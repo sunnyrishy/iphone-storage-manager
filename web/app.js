@@ -75,6 +75,7 @@
     if (!r.ok) throw new Error(j.error || "Request failed");
     return j;
   }
+  const mediaUrl = (p) => `${S.api}/api/media?token=${encodeURIComponent(S.token)}&path=${encodeURIComponent(p)}`;
   const thumbUrl = (p, w = 240) => `${S.api}/api/thumb?w=${w}&token=${encodeURIComponent(S.token)}&path=${encodeURIComponent(p)}`;
 
   // ---------- data model ----------
@@ -199,7 +200,7 @@
 
   function modal(node, opts = {}) {
     const scrim = h("div", { class: "scrim", role: "dialog", "aria-modal": "true", onclick: (e) => { if (e.target === scrim && !opts.sticky) close(); } }, node);
-    const close = () => { scrim.remove(); document.removeEventListener("keydown", esc); };
+    const close = () => { if (opts.onclose) opts.onclose(); scrim.remove(); document.removeEventListener("keydown", esc); };
     const esc = (e) => { if (e.key === "Escape" && !opts.sticky) close(); };
     document.addEventListener("keydown", esc);
     document.body.append(scrim);
@@ -291,9 +292,21 @@
   }
 
   function preview(item) {
-    const close = modal(h("div", { class: "modal wide lightbox" }, h("img", { src: thumbUrl(item.path, 800), alt: item.name }),
+    const cat = item.cat && item.cat !== "folder" ? item.cat : catOf(item.path);
+    const warn = h("p", { class: "note warn", hidden: true },
+      "Your browser cannot play this file. iPhone videos often use the HEVC format. Copy it to your laptop and open it in a video player, or try Microsoft Edge or Safari, which play HEVC.");
+    const bad = () => { warn.hidden = false; };
+    let media;
+    if (cat === "video") media = h("video", { controls: true, autoplay: true, playsinline: true, preload: "metadata", src: mediaUrl(item.path), onerror: bad });
+    else if (cat === "audio") media = h("audio", { controls: true, autoplay: true, src: mediaUrl(item.path), onerror: bad, style: { width: "100%" } });
+    else media = h("img", { src: thumbUrl(item.path, 800), alt: item.name });
+    if (media.tagName === "VIDEO") media.addEventListener("error", bad);
+    const pick = h("button", { class: "btn primary", onclick: () => { toggleSel(item.path); pick.textContent = isSelected(item.path) ? "Deselect this file" : "Select this file"; } },
+      isSelected(item.path) ? "Deselect this file" : "Select this file");
+    const close = modal(h("div", { class: "modal wide lightbox" }, media, warn,
       h("p", {}, h("b", {}, item.name), `  ${fmtBytes(item.size)}  ${fmtDate(item.mtime)}`), h("p", { class: "sub" }, item.path),
-      h("div", { class: "foot" }, h("button", { class: "btn", onclick: () => close() }, "Close"))));
+      h("div", { class: "foot" }, pick, h("button", { class: "btn", onclick: () => close() }, "Close"))),
+      { onclose: () => { if (media.pause) media.pause(); media.removeAttribute("src"); if (media.load) media.load(); } });
   }
 
   // ---------- rendering ----------
@@ -401,9 +414,13 @@
     if (!items.length) list.append(h("div", { class: "empty" }, q ? `Nothing matches "${q}".` : "This folder is empty."));
     for (const it of visible) {
       const on = isSelected(it.path);
-      const th = it.cat === "photo" && !it.locked
-        ? h("button", { class: "th photo", "aria-label": "Preview " + it.name, onclick: () => preview(it) }, h("img", { loading: "lazy", src: thumbUrl(it.path, 120), alt: "", onerror: (e) => e.target.remove() }))
-        : h("span", { class: "th " + it.cat }, it.dir && !it.locked ? "DIR" : it.locked ? "SYS" : it.cat === "video" ? "VID" : it.cat === "audio" ? "AUD" : base(it.path).split(".").pop().slice(0, 4).toUpperCase());
+      const lbl = it.dir && !it.locked ? "DIR" : it.locked ? "SYS" : it.cat === "video" ? "VID" : it.cat === "audio" ? "AUD" : base(it.path).split(".").pop().slice(0, 4).toUpperCase();
+      const th = !it.locked && !it.dir && (it.cat === "photo" || it.cat === "video" || it.cat === "audio")
+        ? h("button", { class: "th " + it.cat, "aria-label": (it.cat === "photo" ? "Preview " : "Play ") + it.name, onclick: () => preview(it) },
+            it.cat !== "photo" && h("span", { class: "lbl" }, lbl),
+            it.cat !== "audio" && h("img", { loading: "lazy", src: thumbUrl(it.path, 120), alt: "", onerror: (e) => e.target.remove() }),
+            it.cat !== "photo" && h("span", { class: "play" }, "\u25B6"))
+        : h("span", { class: "th " + it.cat }, lbl);
       const name = it.dir && !it.locked
         ? h("button", { onclick: () => { S.path = it.path; S.view = "folders"; S.q = ""; S.cat = null; S.shown = 150; renderMain(); } }, h("b", {}, it.name + "/"))
         : h("b", {}, it.name);
@@ -448,7 +465,7 @@
     layoutTree(items, 0, 0, W, H, 0, boxes);
     // containers first so their children paint on top
     boxes.sort((a, b) => (a.container === b.container ? a.depth - b.depth : a.container ? -1 : 1));
-    let thumbs = 0;
+    let thumbs = 0, vthumbs = 0;
     for (const b of boxes) {
       const it = b.it;
       const big = b.w > 74 && b.h > 40;
@@ -462,7 +479,9 @@
       }, (b.container || big) && h("span", { class: "lab" }, it.name + (it.dir && !it.locked ? "/" : "")), (b.container ? b.w > 150 : big) && h("span", { class: "siz" }, fmtBytes(it.size)));
       if (!it.rest && !it.locked) {
         el.append(h("span", { class: "tick", title: "Select", onclick: (e) => { e.stopPropagation(); toggleSel(it.path); } }, "\u2713"));
-        if (it.cat === "photo" && b.w > 40 && b.h > 40 && thumbs++ < 60) el.style.backgroundImage = `linear-gradient(rgba(0,0,0,0.12), rgba(0,0,0,0.34)), url("${thumbUrl(it.path, 200)}")`;
+        if (!it.dir && (it.cat === "photo" || it.cat === "video" || it.cat === "audio") && b.w > 46 && b.h > 46)
+          el.append(h("span", { class: "pv", title: it.cat === "photo" ? "Preview" : "Play", onclick: (e) => { e.stopPropagation(); preview(it); } }, it.cat === "photo" ? "\u2922" : "\u25B6"));
+        if ((it.cat === "photo" || it.cat === "video") && b.w > 40 && b.h > 40 && (it.cat === "photo" ? thumbs++ < 60 : vthumbs++ < 12)) el.style.backgroundImage = `linear-gradient(rgba(0,0,0,0.12), rgba(0,0,0,0.34)), url("${thumbUrl(it.path, 200)}")`;
       }
       tm.append(el);
     }

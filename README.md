@@ -20,7 +20,7 @@ Nothing leaves your laptop. The hosted page is just a static page that talks to 
    - Mac or Linux: `git clone https://github.com/sunnyrishy/iphone-storage-manager && cd iphone-storage-manager && ./start.sh`. On a Mac you can also double-click `start.command`.
    - Windows: install Python 3 and iTunes (or Apple Devices from the Microsoft Store), then double-click `start.bat`.
 3. Your browser opens the app. It reads the phone, then shows a map of everything it can see.
-4. Click blocks or tick rows to select. Then choose:
+4. Click blocks or tick rows to select. Click a photo, video or recording (or the play button on its block) to preview it straight from the phone, with no copy needed. Then choose:
    - **Move to laptop**: copies each file, verifies it, then deletes it from the iPhone.
    - **Copy to laptop**: copies and verifies, deletes nothing.
    - **Delete from iPhone**: deletes without copying. You must type `DELETE`.
@@ -53,6 +53,7 @@ Deleting photo files directly removes them without going through Recently Delete
 - **"Tap Trust on your iPhone"**: unlock the phone and accept the prompt, enter your passcode.
 - **No iPhone found on Windows**: install iTunes or Apple Devices so the USB driver is present.
 - **Hosted page cannot find the helper**: Safari blocks pages on the web from reaching `localhost`. Use `http://127.0.0.1:8765`, or Chrome or Firefox. Chrome may ask to allow access to devices on your network. Allow it.
+- **A video will not play in the preview**: iPhone videos usually use HEVC, which some browsers cannot play. Microsoft Edge (with the free HEVC Video Extensions from the Microsoft Store) and Safari can. Otherwise copy the file to the laptop and open it in a video player.
 - **iOS 17 or newer**: file access works over a normal USB cable with no extra setup.
 
 ## Develop

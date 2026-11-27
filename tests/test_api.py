@@ -101,6 +101,33 @@ try:
     j = wait_job(call("/api/delete", {"paths": d, "confirm": "DELETE"})[1]["id"])
     check("delete removes files", j["counts"]["deleted"] == 2 and not any((phone / p.lstrip("/")).exists() for p in d))
 
+    # media streaming with Range support (video/audio preview)
+    vid = [f[0] for f in files if f[0].endswith(".MOV")][-1]
+    full = (phone / vid.lstrip("/")).read_bytes()
+    def rng(h):
+        req = urllib.request.Request(B + "/api/media?token=" + TOKEN + "&path=" + vid, headers=h)
+        try:
+            r = opener.open(req, timeout=20); return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e: return e.code, e.headers, b""
+    s, hd, body = rng({})
+    check("media: full file", s == 200 and body == full and hd["Accept-Ranges"] == "bytes")
+    s, hd, body = rng({"Range": "bytes=10-99"})
+    check("media: byte range", s == 206 and body == full[10:100] and hd["Content-Range"] == f"bytes 10-99/{len(full)}")
+    s, hd, body = rng({"Range": "bytes=%d-" % (len(full) - 5)})
+    check("media: open-ended range", s == 206 and body == full[-5:])
+    s, hd, body = rng({"Range": "bytes=-7"})
+    check("media: suffix range", s == 206 and body == full[-7:])
+    s, hd, body = rng({"Range": "bytes=%d-" % (len(full) + 10)})
+    check("media: out-of-range gives 416", s == 416)
+    req = urllib.request.Request(B + "/api/media?path=/DCIM/../x&token=" + TOKEN)
+    try: s = opener.open(req).status
+    except urllib.error.HTTPError as e: s = e.code
+    check("media: rejects bad path", s == 400)
+    req = urllib.request.Request(B + "/api/media?path=" + vid)
+    try: s = opener.open(req).status
+    except urllib.error.HTTPError as e: s = e.code
+    check("media: needs token", s == 401)
+
     # thumbnails
     s, data = call("/api/thumb?path=" + [f[0] for f in files if f[0].endswith(".PNG")][5], raw=True)
     check("thumbnail served", s == 200 and len(data) > 100)

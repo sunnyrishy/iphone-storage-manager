@@ -25,7 +25,7 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from backends import DeviceError, MockBackend, RealBackend, is_deletable, valid_device_path  # noqa: E402
@@ -36,6 +36,27 @@ CONF_DIR = HOME / ".iphone-storage-manager"
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 DEFAULT_UI_URL = "https://iphone-storage-manager.vercel.app"
 THUMB_LIMIT = 40 * 1024 * 1024
+MEDIA_TYPES = {
+    ".mov": "video/quicktime", ".mp4": "video/mp4", ".m4v": "video/mp4", ".3gp": "video/3gpp", ".avi": "video/x-msvideo",
+    ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".aac": "audio/aac", ".wav": "audio/wav", ".caf": "audio/x-caf", ".amr": "audio/amr",
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp",
+}
+VIDEO_EXT = (".mov", ".mp4", ".m4v", ".3gp", ".avi")
+
+
+def find_ffmpeg() -> str | None:
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:  # bundled binary from the optional imageio-ffmpeg package
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+FFMPEG = find_ffmpeg()
 
 try:  # optional: nicer thumbnails, HEIC support
     from PIL import Image, ImageOps
@@ -460,6 +481,9 @@ def make_handler(app: App):
                     job.cancel.set()
                 return self._json(200, job.public())
 
+            if path == "/api/media" and method == "GET":
+                return self._media((qs.get("path") or [""])[0])
+
             if path == "/api/thumb" and method == "GET":
                 return self._thumb((qs.get("path") or [""])[0], int((qs.get("w") or ["240"])[0]))
 
@@ -489,11 +513,90 @@ def make_handler(app: App):
                     out.append(p)
             return out
 
+        def _media(self, p: str):
+            """Stream a file from the phone with HTTP Range support so <video> and <audio> can seek."""
+            if not valid_device_path(p):
+                return self._json(400, {"error": "bad path"})
+            try:
+                st = app.backend.stat(p)
+            except Exception:  # noqa: BLE001
+                return self._json(404, {"error": "File not found on the iPhone."})
+            if st["dir"]:
+                return self._json(400, {"error": "That is a folder."})
+            size = st["size"]
+            ctype = MEDIA_TYPES.get(posixpath.splitext(p)[1].lower(), "application/octet-stream")
+            start, end, code = 0, size - 1, 200
+            rng = self.headers.get("Range")
+            if rng:
+                m = re.fullmatch(r"bytes=(\d*)-(\d*)", rng.strip())
+                if not m or (not m.group(1) and not m.group(2)):
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self._cors()
+                    self.end_headers()
+                    return
+                if m.group(1):
+                    start = int(m.group(1))
+                    end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+                else:  # suffix range: last N bytes
+                    start = max(0, size - int(m.group(2)))
+                if start >= size or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self._cors()
+                    self.end_headers()
+                    return
+                code = 206
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end - start + 1 if size else 0))
+            if code == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Cache-Control", "private, max-age=60")
+            self._cors()
+            self.end_headers()
+            if self.command == "HEAD" or size == 0:
+                return
+            for chunk in app.backend.read_range(p, start, end):
+                self.wfile.write(chunk)
+
+        def _video_poster(self, p: str, w: int, cached: Path):
+            """One frame from the video, using ffmpeg against this helper's own /api/media (so no full download)."""
+            url = f"http://127.0.0.1:{app.port}/api/media?token={app.token}&path={quote(p)}"
+            for seek in ("1", "0"):
+                try:
+                    r = subprocess.run(
+                        [FFMPEG, "-v", "error", "-ss", seek, "-i", url, "-frames:v", "1", "-vf", f"scale={w}:-2", "-f", "mjpeg", "-q:v", "5", "-"],
+                        capture_output=True, timeout=25,
+                    )
+                except Exception:  # noqa: BLE001
+                    return None
+                if r.returncode == 0 and len(r.stdout) > 200:
+                    cached.write_bytes(r.stdout)
+                    return r.stdout
+            return None
+
         def _thumb(self, p: str, w: int):
             if not valid_device_path(p):
                 return self._json(400, {"error": "bad path"})
             w = max(64, min(w, 800))
             ext = posixpath.splitext(p)[1].lower()
+            if ext in VIDEO_EXT:
+                if not FFMPEG:
+                    return self._send(204, b"", "image/jpeg")
+                try:
+                    st = app.backend.stat(p)
+                except Exception:  # noqa: BLE001
+                    return self._json(404, {"error": "gone"})
+                key = hashlib.sha1(f"v|{p}|{st['size']}|{st['mtime']}|{w}".encode()).hexdigest()
+                cached = app.thumb_dir / (key + ".jpg")
+                data = cached.read_bytes() if cached.exists() else self._video_poster(p, w, cached)
+                if not data:
+                    return self._send(204, b"", "image/jpeg")
+                return self._send(200, data, "image/jpeg", {"Cache-Control": "private, max-age=86400"})
             if ext not in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".bmp", ".tiff", ".tif"):
                 return self._send(204, b"", "image/jpeg")
             try:

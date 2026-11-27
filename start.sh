@@ -13,5 +13,5 @@ fi
 # shellcheck disable=SC1091
 . .venv/bin/activate
 pip install -q --disable-pip-version-check -r requirements.txt
-pip install -q --disable-pip-version-check -r requirements-heic.txt >/dev/null 2>&1 || echo "(HEIC thumbnails unavailable on this system, everything else works)"
+pip install -q --disable-pip-version-check -r requirements-optional.txt >/dev/null 2>&1 || echo "(extra thumbnails unavailable on this system, everything else works)"
 exec python helper/server.py "$@"

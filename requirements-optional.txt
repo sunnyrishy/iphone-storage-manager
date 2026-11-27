@@ -1,0 +1,5 @@
+# Optional extras. The app works without them.
+# HEIC photo thumbnails (the default iPhone photo format):
+pillow-heif>=0.16
+# Video thumbnails (bundles a small ffmpeg, so nothing else to install):
+imageio-ffmpeg>=0.5

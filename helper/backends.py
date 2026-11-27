@@ -238,6 +238,24 @@ class RealBackend:
             except BaseException:  # noqa: BLE001
                 pass
 
+    def read_range(self, path: str, start: int, end: int) -> Iterator[bytes]:
+        """Yield bytes [start, end] inclusive, in 1 MB pieces, for streaming previews."""
+        handle = self._call(lambda afc: afc.fopen(path, "r"))
+        try:
+            pos = start
+            while pos <= end:
+                want = min(1024 * 1024, end - pos + 1)
+                data = self._call(lambda afc: afc.pread(handle, want, pos))
+                if not data:
+                    break
+                yield data
+                pos += len(data)
+        finally:
+            try:
+                self._call(lambda afc: afc.fclose(handle))
+            except BaseException:  # noqa: BLE001
+                pass
+
     def sha1(self, path: str) -> Optional[bytes]:
         try:
             h = self._call(lambda afc: afc.get_file_hash(path))
@@ -354,6 +372,17 @@ class MockBackend:
                 b = f.read(1024 * 1024)
                 if not b:
                     return
+                yield b
+
+    def read_range(self, path: str, start: int, end: int) -> Iterator[bytes]:
+        with open(self._p(path), "rb") as f:
+            f.seek(start)
+            left = end - start + 1
+            while left > 0:
+                b = f.read(min(1024 * 1024, left))
+                if not b:
+                    return
+                left -= len(b)
                 yield b
 
     def sha1(self, path: str) -> Optional[bytes]:
