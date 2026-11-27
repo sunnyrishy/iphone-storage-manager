@@ -7,6 +7,7 @@ import os
 import posixpath
 import random
 import struct
+import sys
 import threading
 import zlib
 from pathlib import Path
@@ -79,6 +80,14 @@ class RealBackend:
     @staticmethod
     def _translate(e: BaseException) -> DeviceError:
         n = type(e).__name__
+        if n == "ConnectionFailedToUsbmuxdError":
+            if sys.platform.startswith("win"):
+                msg = "Windows has no Apple USB service running. Install Apple Devices from the Microsoft Store (or iTunes), restart this helper, then plug in your iPhone."
+            elif sys.platform == "darwin":
+                msg = "The Mac USB service is not responding. Unplug and replug the iPhone, then restart this helper."
+            else:
+                msg = "The usbmuxd service is not running. Install it (sudo apt install usbmuxd) and start it, then restart this helper."
+            return DeviceError("no_driver", msg)
         if n in ("NoDeviceConnectedError", "DeviceNotFoundError") or (n == "ConnectionFailedError"):
             return DeviceError("no_device", "No iPhone found. Plug it in with a USB cable and unlock it.")
         if n == "PasswordRequiredError":

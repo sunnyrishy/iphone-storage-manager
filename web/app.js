@@ -311,7 +311,7 @@
   }
   function phoneScreen() {
     const st = S.status || {};
-    const title = { no_device: "Plug in your iPhone", locked: "Unlock your iPhone", trust: "Tap Trust on your iPhone", denied: "Trust was declined", missing_lib: "A helper component is missing" }[st.state] || "Cannot reach your iPhone";
+    const title = { no_device: "Plug in your iPhone", locked: "Unlock your iPhone", trust: "Tap Trust on your iPhone", denied: "Trust was declined", missing_lib: "A helper component is missing", no_driver: "Install Apple's USB driver" }[st.state] || "Cannot reach your iPhone";
     return h("div", { class: "center" }, h("div", { class: "brand" }, h("b", {}, "Offload")),
       h("h1", {}, h("span", { class: "pulse" }), title), h("p", {}, st.message || ""),
       st.state === "trust" && h("p", { class: "sub" }, "A prompt asking to trust this computer appears on the phone after you unlock it. Enter your passcode when asked."),
